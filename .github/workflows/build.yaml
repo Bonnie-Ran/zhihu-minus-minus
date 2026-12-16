@@ -11,6 +11,15 @@ on:
         options:
           - build
           - release
+      platforms:
+        description: Platforms to build
+        required: true
+        default: both
+        type: choice
+        options:
+          - android
+          - ios
+          - both
       publish_release:
         description: Publish immediately instead of creating a draft release (release mode only)
         required: true
@@ -26,10 +35,6 @@ concurrency:
 
 env:
   NODE_VERSION: 24.x
-  EAS_CLI_VERSION: 25.3.0
-  EAS_PROFILE: preview
-  SENTRY_DISABLE_AUTO_UPLOAD: "false"
-  SENTRY_ALLOW_FAILURE: "false"
 
 jobs:
   quality:
@@ -77,9 +82,8 @@ jobs:
   build-android:
     name: Build Android APKs
     needs: quality
+    if: ${{ inputs.platforms != 'ios' }}
     runs-on: ubuntu-latest
-    env:
-      EAS_LOCAL_BUILD_SKIP_CLEANUP: 1
 
     steps:
       - name: Checkout repository
@@ -93,12 +97,11 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
-      - name: Setup EAS
-        uses: expo/expo-github-action@v8
+      - name: Setup JDK
+        uses: actions/setup-java@v4
         with:
-          eas-version: ${{ env.EAS_CLI_VERSION }}
-          token: ${{ secrets.EXPO_TOKEN }}
-          packager: npm
+          distribution: temurin
+          java-version: 17
 
       - name: Install dependencies
         run: npm ci
@@ -106,10 +109,9 @@ jobs:
       - name: Prepare Android artifact
         id: android-artifact
         run: |
-          echo "archive=${RUNNER_TEMP}/android-apks.tar.gz" >> "$GITHUB_OUTPUT"
           echo "directory=${RUNNER_TEMP}/android-apks" >> "$GITHUB_OUTPUT"
 
-      - name: Prepare telemetry config
+      - name: Prepare telemetry config (optional)
         env:
           FIREBASE_ANDROID_JSON_B64: ${{ secrets.FIREBASE_ANDROID_JSON_B64 }}
           FIREBASE_IOS_PLIST_B64: ${{ secrets.FIREBASE_IOS_PLIST_B64 }}
@@ -117,10 +119,6 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
           set -euo pipefail
-          : "${FIREBASE_ANDROID_JSON_B64:?Missing GitHub Secret FIREBASE_ANDROID_JSON_B64}"
-          : "${FIREBASE_IOS_PLIST_B64:?Missing GitHub Secret FIREBASE_IOS_PLIST_B64}"
-          : "${EXPO_PUBLIC_SENTRY_DSN:?Missing GitHub Secret EXPO_PUBLIC_SENTRY_DSN}"
-          : "${SENTRY_AUTH_TOKEN:?Missing GitHub Secret SENTRY_AUTH_TOKEN}"
 
           decode_base64_secret() {
             local secret_name="$1"
@@ -139,33 +137,57 @@ jobs:
             fi
           }
 
-          decode_base64_secret FIREBASE_ANDROID_JSON_B64 "$FIREBASE_ANDROID_JSON_B64" google-services.json
-          decode_base64_secret FIREBASE_IOS_PLIST_B64 "$FIREBASE_IOS_PLIST_B64" GoogleService-Info.plist
+          # 每组遥测 Secret 必须同时配置才启用；缺省时跳过对应能力并照常出包。
+          if [ -n "${FIREBASE_ANDROID_JSON_B64:-}" ] && [ -n "${FIREBASE_IOS_PLIST_B64:-}" ]; then
+            decode_base64_secret FIREBASE_ANDROID_JSON_B64 "$FIREBASE_ANDROID_JSON_B64" google-services.json
+            decode_base64_secret FIREBASE_IOS_PLIST_B64 "$FIREBASE_IOS_PLIST_B64" GoogleService-Info.plist
+            {
+              echo "EXPO_PUBLIC_FIREBASE_ANALYTICS_ENABLED=true"
+              echo "GOOGLE_SERVICES_JSON=./google-services.json"
+              echo "GOOGLE_SERVICE_INFO_PLIST=./GoogleService-Info.plist"
+            } >> "$GITHUB_ENV"
+          else
+            echo "Firebase secrets not fully configured; building without Firebase Analytics."
+          fi
 
-          {
-            echo "EXPO_PUBLIC_FIREBASE_ANALYTICS_ENABLED=true"
-            echo "EXPO_PUBLIC_SENTRY_DSN=$EXPO_PUBLIC_SENTRY_DSN"
-            echo "SENTRY_AUTH_TOKEN=$SENTRY_AUTH_TOKEN"
-            echo "GOOGLE_SERVICES_JSON=./google-services.json"
-            echo "GOOGLE_SERVICE_INFO_PLIST=./GoogleService-Info.plist"
-          } >> "$GITHUB_ENV"
+          if [ -n "${EXPO_PUBLIC_SENTRY_DSN:-}" ] && [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then
+            {
+              echo "EXPO_PUBLIC_SENTRY_DSN=$EXPO_PUBLIC_SENTRY_DSN"
+              echo "SENTRY_AUTH_TOKEN=$SENTRY_AUTH_TOKEN"
+              echo "SENTRY_DISABLE_AUTO_UPLOAD=false"
+              echo "SENTRY_ALLOW_FAILURE=false"
+            } >> "$GITHUB_ENV"
+          else
+            {
+              echo "SENTRY_DISABLE_AUTO_UPLOAD=true"
+              echo "SENTRY_NO_UPLOAD=1"
+              echo "SENTRY_ALLOW_FAILURE=true"
+            } >> "$GITHUB_ENV"
+            echo "Sentry secrets not fully configured; building without Sentry reporting and source map upload."
+          fi
 
+      - name: Expo prebuild Android
+        run: npx expo prebuild --platform android --no-install
+
+      # release 变体默认使用 runner 上生成的 debug keystore 签名，无需任何签名 Secret；
+      # 流程与 docs/BUILD_WINDOWS.md 的本地打包一致。
       - name: Build APKs
         run: |
-          unset SENTRY_NO_UPLOAD SENTRY_RELEASE SENTRY_DIST
-          eas build --platform android --profile "$EAS_PROFILE" --local --non-interactive --output="${{ steps.android-artifact.outputs.archive }}"
+          if [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then
+            unset SENTRY_NO_UPLOAD SENTRY_RELEASE SENTRY_DIST
+          fi
+          cd android
+          ./gradlew :app:assembleRelease --no-parallel --console=plain
 
-      - name: Extract, verify and name APKs
+      - name: Verify and name APKs
         env:
-          ANDROID_ARCHIVE: ${{ steps.android-artifact.outputs.archive }}
           ANDROID_OUTPUT_DIR: ${{ steps.android-artifact.outputs.directory }}
         run: |
           APP_VERSION=$(node -p "require('./package.json').version")
-          EXTRACT_DIR="${RUNNER_TEMP}/android-apks-raw"
-          mkdir -p "$EXTRACT_DIR" "$ANDROID_OUTPUT_DIR"
-          tar -xzf "$ANDROID_ARCHIVE" -C "$EXTRACT_DIR"
+          APK_DIR="android/app/build/outputs/apk/release"
+          mkdir -p "$ANDROID_OUTPUT_DIR"
 
-          mapfile -t RAW_APKS < <(find "$EXTRACT_DIR" -type f -name "*.apk" | sort)
+          mapfile -t RAW_APKS < <(find "$APK_DIR" -maxdepth 1 -type f -name "*.apk" | sort)
           if [ "${#RAW_APKS[@]}" -ne 4 ]; then
             echo "Expected four split APKs, found ${#RAW_APKS[@]}"
             exit 1
@@ -212,6 +234,7 @@ jobs:
   build-ios:
     name: Build unsigned iOS IPA
     needs: quality
+    if: ${{ inputs.platforms != 'android' }}
     runs-on: xcode-27
     env:
       SENTRY_CLI_RN_XCODE_EXTRA_ARGS: --force-foreground --wait
@@ -231,7 +254,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Prepare telemetry config
+      - name: Prepare telemetry config (optional)
         env:
           FIREBASE_ANDROID_JSON_B64: ${{ secrets.FIREBASE_ANDROID_JSON_B64 }}
           FIREBASE_IOS_PLIST_B64: ${{ secrets.FIREBASE_IOS_PLIST_B64 }}
@@ -239,10 +262,6 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
           set -euo pipefail
-          : "${FIREBASE_ANDROID_JSON_B64:?Missing GitHub Secret FIREBASE_ANDROID_JSON_B64}"
-          : "${FIREBASE_IOS_PLIST_B64:?Missing GitHub Secret FIREBASE_IOS_PLIST_B64}"
-          : "${EXPO_PUBLIC_SENTRY_DSN:?Missing GitHub Secret EXPO_PUBLIC_SENTRY_DSN}"
-          : "${SENTRY_AUTH_TOKEN:?Missing GitHub Secret SENTRY_AUTH_TOKEN}"
 
           decode_base64_secret() {
             local secret_name="$1"
@@ -261,16 +280,34 @@ jobs:
             fi
           }
 
-          decode_base64_secret FIREBASE_ANDROID_JSON_B64 "$FIREBASE_ANDROID_JSON_B64" google-services.json
-          decode_base64_secret FIREBASE_IOS_PLIST_B64 "$FIREBASE_IOS_PLIST_B64" GoogleService-Info.plist
+          # 每组遥测 Secret 必须同时配置才启用；缺省时跳过对应能力并照常出包。
+          if [ -n "${FIREBASE_ANDROID_JSON_B64:-}" ] && [ -n "${FIREBASE_IOS_PLIST_B64:-}" ]; then
+            decode_base64_secret FIREBASE_ANDROID_JSON_B64 "$FIREBASE_ANDROID_JSON_B64" google-services.json
+            decode_base64_secret FIREBASE_IOS_PLIST_B64 "$FIREBASE_IOS_PLIST_B64" GoogleService-Info.plist
+            {
+              echo "EXPO_PUBLIC_FIREBASE_ANALYTICS_ENABLED=true"
+              echo "GOOGLE_SERVICES_JSON=./google-services.json"
+              echo "GOOGLE_SERVICE_INFO_PLIST=./GoogleService-Info.plist"
+            } >> "$GITHUB_ENV"
+          else
+            echo "Firebase secrets not fully configured; building without Firebase Analytics."
+          fi
 
-          {
-            echo "EXPO_PUBLIC_FIREBASE_ANALYTICS_ENABLED=true"
-            echo "EXPO_PUBLIC_SENTRY_DSN=$EXPO_PUBLIC_SENTRY_DSN"
-            echo "SENTRY_AUTH_TOKEN=$SENTRY_AUTH_TOKEN"
-            echo "GOOGLE_SERVICES_JSON=./google-services.json"
-            echo "GOOGLE_SERVICE_INFO_PLIST=./GoogleService-Info.plist"
-          } >> "$GITHUB_ENV"
+          if [ -n "${EXPO_PUBLIC_SENTRY_DSN:-}" ] && [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then
+            {
+              echo "EXPO_PUBLIC_SENTRY_DSN=$EXPO_PUBLIC_SENTRY_DSN"
+              echo "SENTRY_AUTH_TOKEN=$SENTRY_AUTH_TOKEN"
+              echo "SENTRY_DISABLE_AUTO_UPLOAD=false"
+              echo "SENTRY_ALLOW_FAILURE=false"
+            } >> "$GITHUB_ENV"
+          else
+            {
+              echo "SENTRY_DISABLE_AUTO_UPLOAD=true"
+              echo "SENTRY_NO_UPLOAD=1"
+              echo "SENTRY_ALLOW_FAILURE=true"
+            } >> "$GITHUB_ENV"
+            echo "Sentry secrets not fully configured; building without Sentry reporting and source map upload."
+          fi
 
       - name: Expo prebuild iOS
         run: npx expo prebuild --platform ios --no-install
@@ -312,12 +349,14 @@ jobs:
             exit "$EXIT_CODE"
           fi
 
-          # sentry-cli 在上传成功后输出此报告；未生成 source map 或跳过上传不能通过。
-          if ! grep -Fq 'Source Map Upload Report' xcodebuild.log; then
-            echo "Sentry source map upload report missing from the iOS build."
-            exit 1
+          # 配置了 Sentry 时，sentry-cli 在上传成功后输出此报告；未生成 source map 或跳过上传不能通过。
+          if [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then
+            if ! grep -Fq 'Source Map Upload Report' xcodebuild.log; then
+              echo "Sentry source map upload report missing from the iOS build."
+              exit 1
+            fi
+            echo "Sentry source map upload completed and server processing verified."
           fi
-          echo "Sentry source map upload completed and server processing verified."
 
       - name: Package unsigned IPA
         id: ios-artifact
@@ -349,7 +388,14 @@ jobs:
 
   release:
     name: Create GitHub Release
-    if: ${{ inputs.build_mode == 'release' }}
+    if: >-
+      ${{
+        inputs.build_mode == 'release' &&
+        !cancelled() &&
+        (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') &&
+        (needs.build-ios.result == 'success' || needs.build-ios.result == 'skipped') &&
+        (needs.build-android.result == 'success' || needs.build-ios.result == 'success')
+      }}
     needs:
       - build-android
       - build-ios
@@ -371,43 +417,77 @@ jobs:
 
       - name: Prepare release assets
         id: release
+        env:
+          BUILD_ANDROID: ${{ inputs.platforms != 'ios' }}
+          BUILD_IOS: ${{ inputs.platforms != 'android' }}
         run: |
           APP_VERSION=$(node -p "require('./package.json').version")
           RELEASE_TAG="v${APP_VERSION}"
-          PRIMARY_APK="dist/zhihu-minus-minus-v${APP_VERSION}-arm64-v8a.apk"
           mapfile -t APKS < <(find dist -maxdepth 1 -type f -name "*.apk" | sort)
           mapfile -t IPAS < <(find dist -maxdepth 1 -type f -name "*.ipa" | sort)
 
-          if [ ! -f "$PRIMARY_APK" ]; then
-            echo "Primary arm64-v8a APK was not found at $PRIMARY_APK"
+          if [ "$BUILD_ANDROID" = true ]; then
+            if [ "${#APKS[@]}" -ne 4 ]; then
+              echo "Expected four APKs, found ${#APKS[@]}"
+              exit 1
+            fi
+          elif [ "${#APKS[@]}" -ne 0 ]; then
+            echo "Android was not selected, but found ${#APKS[@]} APKs"
             exit 1
           fi
 
-          if [ "${#APKS[@]}" -ne 4 ] || [ "${#IPAS[@]}" -ne 1 ]; then
-            echo "Expected four APKs and one IPA, found ${#APKS[@]} APKs and ${#IPAS[@]} IPAs"
+          if [ "$BUILD_IOS" = true ]; then
+            if [ "${#IPAS[@]}" -ne 1 ]; then
+              echo "Expected one IPA, found ${#IPAS[@]}"
+              exit 1
+            fi
+          elif [ "${#IPAS[@]}" -ne 0 ]; then
+            echo "iOS was not selected, but found ${#IPAS[@]} IPAs"
             exit 1
           fi
 
-          python3 scripts/generate-altstore-source.py \
-            --ipa "${IPAS[0]}" \
-            --output dist/altstore-source.json \
-            --repository "$GITHUB_REPOSITORY" \
-            --commit "$GITHUB_SHA" \
-            --date "$(date -u +%F)"
+          if [ "$BUILD_IOS" = true ]; then
+            python3 scripts/generate-altstore-source.py \
+              --ipa "${IPAS[0]}" \
+              --output dist/altstore-source.json \
+              --repository "$GITHUB_REPOSITORY" \
+              --commit "$GITHUB_SHA" \
+              --date "$(date -u +%F)"
+          fi
 
-          (
-            cd dist
-            sha256sum ./*.apk ./*.ipa ./altstore-source.json > SHA256SUMS.txt
-          )
+          if [ "$BUILD_ANDROID" = true ]; then
+            PRIMARY_ASSET="dist/zhihu-minus-minus-v${APP_VERSION}-arm64-v8a.apk"
+            if [ ! -f "$PRIMARY_ASSET" ]; then
+              echo "Primary arm64-v8a APK was not found at $PRIMARY_ASSET"
+              exit 1
+            fi
+          else
+            # find 输出已带 dist/ 前缀
+            PRIMARY_ASSET="${IPAS[0]}"
+            if [ "${#IPAS[@]}" -ne 1 ] || [ ! -f "$PRIMARY_ASSET" ]; then
+              echo "Primary IPA was not found"
+              exit 1
+            fi
+          fi
+
+          if [ "$BUILD_ANDROID" = true ] && [ "$BUILD_IOS" = true ]; then
+            (cd dist && sha256sum ./*.apk ./*.ipa ./altstore-source.json > SHA256SUMS.txt)
+          elif [ "$BUILD_ANDROID" = true ]; then
+            (cd dist && sha256sum ./*.apk > SHA256SUMS.txt)
+          else
+            (cd dist && sha256sum ./*.ipa ./altstore-source.json > SHA256SUMS.txt)
+          fi
 
           echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
-          echo "primary_apk=${PRIMARY_APK}" >> "$GITHUB_OUTPUT"
+          echo "primary_asset=${PRIMARY_ASSET}" >> "$GITHUB_OUTPUT"
 
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
-          PRIMARY_APK: ${{ steps.release.outputs.primary_apk }}
+          BUILD_ANDROID: ${{ inputs.platforms != 'ios' }}
+          BUILD_IOS: ${{ inputs.platforms != 'android' }}
+          PRIMARY_ASSET: ${{ steps.release.outputs.primary_asset }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           if git rev-parse "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
@@ -420,24 +500,31 @@ jobs:
             exit 1
           fi
 
+          RELEASE_NOTES="SHA256SUMS.txt 可用于校验下载文件。"
+          if [ "$BUILD_ANDROID" = true ]; then
+            RELEASE_NOTES="Android：大多数手机和平板请下载已验证的 arm64-v8a 主包；其余 compat APK 未经实机验证，仅供对应架构设备手动安装。${RELEASE_NOTES}"
+          fi
+          if [ "$BUILD_IOS" = true ]; then
+            RELEASE_NOTES="${RELEASE_NOTES}iOS 为未签名 IPA，SideStore / AltStore Classic 订阅源：https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/altstore-source.json 。"
+          fi
+
           RELEASE_FLAGS=(
             --title "$RELEASE_TAG"
             --target "$GITHUB_SHA"
             --generate-notes
-            --fail-on-no-commits
-            --notes "Android：大多数手机和平板请下载已验证的 arm64-v8a 主包；其余 compat APK 未经实机验证，仅供对应架构设备手动安装。iOS 为未签名 IPA，SideStore / AltStore Classic 订阅源：https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/altstore-source.json 。SHA256SUMS.txt 可用于校验下载文件。"
+            --notes "$RELEASE_NOTES"
             --draft
           )
 
           # Older clients install the first APK returned by the GitHub API.
           # Create the draft with arm64-v8a first, then upload compatibility
           # builds, so the legacy one-click updater keeps its verified target.
-          gh release create "$RELEASE_TAG" "$PRIMARY_APK" "${RELEASE_FLAGS[@]}"
+          gh release create "$RELEASE_TAG" "$PRIMARY_ASSET" "${RELEASE_FLAGS[@]}"
 
           mapfile -t REMAINING_FILES < <(
             find dist -maxdepth 1 -type f \
               \( -name "*.apk" -o -name "*.ipa" -o -name "altstore-source.json" -o -name "SHA256SUMS.txt" \) \
-              ! -path "$PRIMARY_APK" |
+              ! -path "$PRIMARY_ASSET" |
               sort
           )
           gh release upload "$RELEASE_TAG" "${REMAINING_FILES[@]}"

@@ -29,6 +29,8 @@ const TAB_WIDTH = 54;
 const TAB_GAP = 4;
 const TAB_STRIDE = TAB_WIDTH + TAB_GAP;
 const TRACK_INSET = 7;
+const TRACK_HORIZONTAL_PADDING = 14; // tabsScrollView/glassViewport 左右各 7
+const SEARCH_SLOT_WIDTH = 56; // searchBtnWrapper 48 + marginLeft 8
 
 function sectionsContentWidth(count: number) {
   return Math.max(0, count * TAB_STRIDE - TAB_GAP);
@@ -44,6 +46,7 @@ export function homeSectionsWidth(count: number, available: number) {
 export interface GlassTopNavigationProps {
   embeddedWidth?: number;
   tabs: string[];
+  paneWidth?: number;
   currentPage: number;
   scrollX: SharedValue<number>;
   topInset: number;
@@ -69,6 +72,7 @@ export interface GlassTopNavigationProps {
 export function GlassTopNavigation({
   embeddedWidth,
   tabs,
+  paneWidth,
   currentPage,
   scrollX,
   topInset,
@@ -86,6 +90,16 @@ export function GlassTopNavigation({
 }: GlassTopNavigationProps) {
   const liquidGlassActive = useIsLiquidGlassActive(useLiquidGlass ?? true);
   const borderColor = useThemeColor({}, 'contentBorder');
+
+  // 轨道收窄到刚好包住剩余 tab；tab 多到放不下时占满可用宽度并交给横向滚动。
+  // 嵌入模式（原生导航头）下轨道宽度由 embeddedWidth 决定，自身只负责撑满。
+  const trackWidth =
+    embeddedWidth !== undefined
+      ? undefined
+      : Math.min(
+          Math.max(0, (paneWidth ?? 0) - 2 * topInset - SEARCH_SLOT_WIDTH),
+          tabs.length * TAB_STRIDE + TRACK_HORIZONTAL_PADDING,
+        );
 
   const labels: Record<string, string> = {
     following: '关注',
@@ -131,6 +145,7 @@ export function GlassTopNavigation({
     >
       <ContainerView
         {...(liquidGlassActive ? { spacing: 8 } : {})}
+        testID="home-top-nav-row"
         style={styles.navRow}
       >
         {/* 1. 左侧内容分区 Tab 轨道 (原生 Liquid Glass regular 或普通 BlurView 圆角胶囊) */}
@@ -141,9 +156,10 @@ export function GlassTopNavigation({
                 glassEffectStyle: 'regular' as const,
                 colorScheme: colorScheme ?? 'light',
               }
-            : {})}
+            : { testID: 'home-top-tab-track' })}
           style={[
             styles.tabsTrackWrapper,
+            embeddedWidth === undefined ? { width: trackWidth } : { flex: 1 },
             liquidGlassActive && {
               borderColor,
               borderWidth: StyleSheet.hairlineWidth,
@@ -289,10 +305,10 @@ const styles = StyleSheet.create({
   navRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
     height: 48,
   },
   tabsTrackWrapper: {
-    flex: 1,
     height: 48,
     borderRadius: 24,
     overflow: 'hidden',

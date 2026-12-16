@@ -32,8 +32,11 @@ test.each([61, 101, 125, 320, 600])(
     expect(metrics.bottomViewportWidth).toBeGreaterThanOrEqual(44);
     expect(metrics.bottomViewportWidth).toBeLessThanOrEqual(paneWidth);
     expect(metrics.bottomButtonWidth).toBeGreaterThanOrEqual(44);
-    expect(metrics.bottomContentWidth).toBeGreaterThanOrEqual(
+    expect(metrics.bottomBarWidth).toBeLessThanOrEqual(
       metrics.bottomViewportWidth,
+    );
+    expect(metrics.bottomBarWidth).toBe(
+      Math.min(metrics.bottomContentWidth, metrics.bottomViewportWidth),
     );
     expect(metrics.bottomItemWidth * 3).toBe(metrics.bottomContentWidth);
     expect(
@@ -41,6 +44,31 @@ test.each([61, 101, 125, 320, 600])(
     ).toBeGreaterThanOrEqual(54);
   },
 );
+
+test('bottom pill hugs the remaining icons with the legacy 3-tab width', () => {
+  // 可用宽 400 - 40 = 360；单个/少量 tab 使用 3 tab 并存时的宽度 360 / 3 = 120
+  const single = getHomeNavigationMetrics(400, 1);
+  expect(single.bottomItemWidth).toBe(120);
+  expect(single.bottomContentWidth).toBe(120);
+  expect(single.bottomBarWidth).toBe(120);
+  expect(single.bottomButtonWidth).toBe(100);
+
+  const fewIcons = getHomeNavigationMetrics(400, 2);
+  expect(fewIcons.bottomItemWidth).toBe(120);
+  expect(fewIcons.bottomContentWidth).toBe(240);
+  expect(fewIcons.bottomBarWidth).toBe(240);
+
+  // 3 个 tab 恰好占满底栏
+  const threeIcons = getHomeNavigationMetrics(400, 3);
+  expect(threeIcons.bottomItemWidth).toBe(120);
+  expect(threeIcons.bottomBarWidth).toBe(360);
+
+  // 图标多到放不下时压缩到最小 64，超出部分交给横向滚动
+  const manyIcons = getHomeNavigationMetrics(400, 6);
+  expect(manyIcons.bottomItemWidth).toBe(64);
+  expect(manyIcons.bottomContentWidth).toBe(6 * 64);
+  expect(manyIcons.bottomBarWidth).toBe(360);
+});
 
 test.each([101, 125])(
   'scrolls the selected control into a %s-wide viewport and retains working actions',

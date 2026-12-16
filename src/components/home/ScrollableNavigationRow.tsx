@@ -21,15 +21,19 @@ export function getHomeNavigationMetrics(
   const topPadding = Math.min(8, topRoom);
   const topInset = Math.min(16, Math.max(0, topRoom - topPadding));
   const bottomViewportWidth = Math.min(width, Math.max(44, width - 40), 500);
-  const bottomContentWidth = Math.max(
-    bottomViewportWidth,
-    bottomCount * BOTTOM_ITEM_MIN_WIDTH,
+  // 单个 tab 的宽度上限 = 3 个 tab 占满底栏时的宽度（与旧版 3 tab 布局一致）；
+  // tab 更多时压缩到最小 64，放不下再交给横向滚动。
+  const bottomItemWidth = Math.max(
+    BOTTOM_ITEM_MIN_WIDTH,
+    bottomViewportWidth / Math.max(3, bottomCount),
   );
-  const bottomItemWidth = bottomContentWidth / Math.max(1, bottomCount);
+  const bottomContentWidth = bottomItemWidth * Math.max(1, bottomCount);
   return {
     topInset,
     topPadding,
     bottomViewportWidth,
+    // 悬浮胶囊收窄到刚好包住图标；图标过多时封顶到可用宽度，交给横向滚动
+    bottomBarWidth: Math.min(bottomContentWidth, bottomViewportWidth),
     bottomContentWidth,
     bottomItemWidth,
     bottomButtonWidth: bottomItemWidth - 20,

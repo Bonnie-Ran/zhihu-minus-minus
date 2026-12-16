@@ -220,7 +220,7 @@ export default function HomeScreen() {
     (currentTabs.includes('profile') ? 1 : 0);
   const {
     topInset,
-    bottomViewportWidth: containerWidth,
+    bottomBarWidth,
     bottomContentWidth,
     bottomItemWidth,
     bottomButtonWidth: bottomCapsuleWidth,
@@ -648,6 +648,7 @@ export default function HomeScreen() {
       ) : (
         <GlassTopNavigation
           {...sections}
+          paneWidth={paneWidth}
           animStyle={
             nativeIOSBottomTabs ? topGlassNavAnimStyle : topNavAnimStyle
           }
@@ -660,7 +661,7 @@ export default function HomeScreen() {
         <Animated.View
           style={[
             styles.bottomBarContainer,
-            { bottom: insets.bottom, width: containerWidth },
+            { bottom: insets.bottom, width: bottomBarWidth },
             bottomNavAnimStyle,
           ]}
         >

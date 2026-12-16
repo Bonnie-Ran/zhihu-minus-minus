@@ -106,6 +106,11 @@ describe('GlassTopNavigation', () => {
     const mockInsets = { top: 44, bottom: 34, left: 0, right: 0 };
     const tabs = ['following', 'recommend', 'hot', 'daily'];
 
+    const flattenStyle = (style: unknown): Record<string, unknown> =>
+      Array.isArray(style)
+        ? Object.assign({}, ...style.flat(Infinity))
+        : (style as Record<string, unknown>);
+
     test('native section taps reach the interactive glass track without a second search button', async () => {
       Platform.OS = 'ios';
       setPlatformVersion('26.0');
@@ -151,6 +156,7 @@ describe('GlassTopNavigation', () => {
       const host = await render(
         <GlassTopNavigation
           tabs={tabs}
+          paneWidth={400}
           currentPage={1}
           scrollX={mockScrollX}
           topInset={16}
@@ -179,6 +185,7 @@ describe('GlassTopNavigation', () => {
       const host = await render(
         <GlassTopNavigation
           tabs={tabs}
+          paneWidth={400}
           currentPage={0}
           scrollX={mockScrollX}
           topInset={16}
@@ -204,6 +211,7 @@ describe('GlassTopNavigation', () => {
       const host = await render(
         <GlassTopNavigation
           tabs={tabs}
+          paneWidth={400}
           currentPage={0}
           scrollX={mockScrollX}
           topInset={16}
@@ -229,6 +237,7 @@ describe('GlassTopNavigation', () => {
       const host = await render(
         <GlassTopNavigation
           tabs={tabs}
+          paneWidth={400}
           currentPage={0}
           scrollX={mockScrollX}
           topInset={16}
@@ -246,10 +255,11 @@ describe('GlassTopNavigation', () => {
       expect(host.getByRole('tab', { name: '关注' })).toBeTruthy();
       expect(host.getByRole('button', { name: '搜索' })).toBeTruthy();
 
-      // GlassContainer wraps with spacing 8 for metaball fusion
-      const container = host.getByTestId('glass-container');
-      expect(container).toBeTruthy();
-      expect(container.props.spacing).toBe(8);
+      // GlassContainer wraps the nav row with spacing 8 for metaball fusion;
+      // the spacing prop only exists on the GlassContainer branch.
+      const navRow = host.getByTestId('home-top-nav-row');
+      expect(navRow).toBeTruthy();
+      expect(navRow.props.spacing).toBe(8);
 
       // Both outer track and search button use regular Liquid Glass
       const regularSurfaces = host.getAllByTestId('glass-surface-regular');
@@ -271,6 +281,7 @@ describe('GlassTopNavigation', () => {
       const host = await render(
         <GlassTopNavigation
           tabs={tabs}
+          paneWidth={400}
           currentPage={0}
           scrollX={mockScrollX}
           topInset={16}
@@ -297,6 +308,76 @@ describe('GlassTopNavigation', () => {
 
       await fireEvent.press(host.getByRole('button', { name: '搜索' }));
       expect(onSearchPress).toHaveBeenCalledTimes(1);
+    });
+
+    test('shrinks tab track to hug remaining tabs and caps it to available width', async () => {
+      const renderWithTabs = async (trackTabs: string[]) =>
+        await render(
+          <GlassTopNavigation
+            tabs={trackTabs}
+            paneWidth={400}
+            currentPage={0}
+            scrollX={mockScrollX}
+            topInset={16}
+            insets={mockInsets}
+            colorScheme="light"
+            indicatorBgColor="rgba(0, 100, 255, 0.2)"
+            tintColor="#0066FF"
+            secondaryTextColor="#888888"
+            textColor="#111111"
+            // 玻璃模式下轨道本身是 GlassView（testID 为 glass-surface-regular），
+            // home-top-tab-track 只存在于毛玻璃模式
+            useLiquidGlass={false}
+            onTabPress={jest.fn()}
+            onSearchPress={jest.fn()}
+          />,
+        );
+
+      // 2 个 tab：轨道收窄到 2 * 58 + 14 = 130，不再占满 400 - 32 - 56 = 312 的可用宽度
+      const fewTabs = await renderWithTabs(['following', 'recommend']);
+      const fewTrackStyle = flattenStyle(
+        fewTabs.getByTestId('home-top-tab-track').props.style,
+      );
+      expect(fewTrackStyle.width).toBe(130);
+
+      // tab 多到放不下时轨道占满可用宽度，交给横向滚动
+      const manyTabs = await renderWithTabs([
+        'following',
+        'recommend',
+        'local',
+        'hot',
+        'daily',
+        'glimpse',
+      ]);
+      const manyTrackStyle = flattenStyle(
+        manyTabs.getByTestId('home-top-tab-track').props.style,
+      );
+      expect(manyTrackStyle.width).toBe(312);
+    });
+
+    test('keeps the search button pinned to the far right of the nav row', async () => {
+      const host = await render(
+        <GlassTopNavigation
+          tabs={['following', 'recommend']}
+          paneWidth={400}
+          currentPage={0}
+          scrollX={mockScrollX}
+          topInset={16}
+          insets={mockInsets}
+          colorScheme="light"
+          indicatorBgColor="rgba(0, 100, 255, 0.2)"
+          tintColor="#0066FF"
+          secondaryTextColor="#888888"
+          textColor="#111111"
+          onTabPress={jest.fn()}
+          onSearchPress={jest.fn()}
+        />,
+      );
+
+      const navRowStyle = flattenStyle(
+        host.getByTestId('home-top-nav-row').props.style,
+      );
+      expect(navRowStyle.justifyContent).toBe('space-between');
     });
   });
 });
